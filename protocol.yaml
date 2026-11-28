@@ -1,0 +1,228 @@
+# =============================================================================
+# FROZEN STUDY PROTOCOL
+# Carbon-budget reliability of data-driven power-plant CO2 models
+# =============================================================================
+# Single source of truth. Hashed into every result. Rebuilt 2026-09-20 after the
+# project folder was deleted; the content reproduces protocol 1.5.0 as frozen on
+# 2026-09-16 and amended through 2026-09-17.
+#
+# EVIDENCE RULE (non-negotiable, enforced in code):
+#   Every reported number traces to a real, measured observation in EPA CEMS or
+#   NOAA ISD. No simulated, synthesised or imputed outcome is ever evidence.
+#   Bootstrap resampling of already-observed values for confidence intervals is
+#   inferential statistics and is permitted; inventing an outcome for a unit-hour
+#   that was never measured is not, and the code raises on any attempt to fill
+#   the target variable.
+# =============================================================================
+
+protocol_version: "1.5.0"
+frozen_on: "2026-09-16"
+amended_on: "2026-09-17"
+rebuilt_on: "2026-09-20"
+title: "Carbon-budget reliability of data-driven power-plant emissions models"
+
+# -----------------------------------------------------------------------------
+# 1. Endpoints and hypotheses (declared before reserved years are touched)
+# -----------------------------------------------------------------------------
+endpoints:
+  primary:
+    name: "daily_budget_exceedance_rate"
+    definition: >
+      Fraction of held-out unit-days on which the realised, measured 24-hour CO2
+      total exceeds the model's one-sided upper carbon-budget bound declared at
+      nominal reliability 1-alpha. Target = alpha.
+    nominal_alpha: 0.10
+    target_value: 0.10
+    decision_relevant_minimum_effect: 0.02
+  secondary:
+    - name: "relative_headroom"
+      definition: "(upper bound - realised total) / realised total; lower is better"
+      decision_relevant_minimum_effect: 0.05
+    - name: "one_sided_pinball_loss"
+      definition: "proper score for a one-sided bound at level 1-alpha"
+    - name: "hourly_mae_tonnes"
+      definition: "pooled hourly MAE, tonnes CO2 per hour"
+      decision_relevant_minimum_effect: 0.02
+    - name: "rank_reversal_count"
+      definition: "model pairs whose MAE ordering is reversed by budget exceedance"
+
+hypotheses:
+  H1_aggregation_gap: >
+    Hourly-calibrated uncertainty loses nominal reliability as the accounting
+    window lengthens, and the hourly-accuracy ranking of models differs from
+    their budget-reliability ranking.
+  H2_dependence_aware_calibration: >
+    Calibrating at the accounting window, with regime conditioning and online
+    adaptation, attains nominal reliability at lower headroom than any
+    calibrate-hourly-then-aggregate route.
+  H3_weather_paradox: >
+    Observed weather does not materially reduce pooled hourly error but improves
+    conditional calibration in extreme regimes.
+  H4_transfer_cost: >
+    Unseen units, plants and states need a quantifiable headroom inflation,
+    which regime-conditional and scale-normalised calibration reduce.
+
+# -----------------------------------------------------------------------------
+# 2. Data sources (pinned)
+# -----------------------------------------------------------------------------
+sources:
+  pudl_release: "v2026.9.0"
+  pudl_base_url: "https://s3.us-west-2.amazonaws.com/pudl.catalyst.coop/v2026.9.0/"
+  pudl_tables:
+    cems: "core_epacems__hourly_emissions.parquet"
+    plants: "core_eia__entity_plants.parquet"
+    ops_characteristics: "out_epacems__yearly_operational_characteristics.parquet"
+    crosswalk: "core_epa__assn_eia_epacamd.parquet"
+    subplants: "core_epa__assn_eia_epacamd_subplant_ids.parquet"
+    generators_860: "core_eia860__scd_generators.parquet"
+    generators_entity: "core_eia__entity_generators.parquet"
+  noaa_isd_lite_base: "https://www.ncei.noaa.gov/pub/data/noaa/isd-lite/"
+  noaa_isd_history: "https://www.ncei.noaa.gov/pub/data/noaa/isd-history.csv"
+  attribution:
+    - "US EPA Clean Air Markets Program Data (CEMS)"
+    - "US EIA Form 860 / plant entity data"
+    - "NOAA National Centers for Environmental Information, Integrated Surface Database"
+    - "Catalyst Cooperative, Public Utility Data Liberation (PUDL) project"
+  licence_note: >
+    PUDL software is MIT licensed; this does not establish the licence of every
+    underlying dataset. Source-level reuse terms are archived with the package.
+
+# -----------------------------------------------------------------------------
+# 3. Cohort selection rule (objective; executed by pipeline/02)
+# -----------------------------------------------------------------------------
+cohort:
+  years_all: [2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+  development_years: [2016, 2017, 2018, 2019, 2020, 2021, 2022]
+  reserved_final_test_years: [2023, 2024, 2025]
+  reserved_test_locked: true
+  rule:
+    min_operating_hours_per_year: 1000
+    required_years: [2018, 2019, 2020, 2021, 2022]   # development years only
+    min_unit_capacity_mw: 25
+    technology_strata: ["coal_steam", "gas_combined_cycle", "gas_combustion_turbine"]
+    plants_per_stratum: 12
+    max_plants_per_state: 4
+    min_states: 8
+    max_station_distance_km: 60
+    min_station_hourly_coverage: 0.90      # amendment A1
+    max_weather_gap_fill_hours: 3          # amendment A2
+    rank_within_stratum_by: "total_measured_operating_hours"
+
+# -----------------------------------------------------------------------------
+# 4. Target and populations
+# -----------------------------------------------------------------------------
+target:
+  source_column: "co2_mass_tons"
+  short_ton_to_tonne: 0.90718474
+  name: "target_tonnes_co2"
+  never_imputed: true
+
+populations:
+  hourly:
+    require_measurement_code: ["Measured"]
+    require_full_operating_hour: true
+    require_positive_load: true
+    require_complete_inputs: true
+  budget:
+    window_hours: [24]
+    require_complete_window: true
+    off_hour_rule: >
+      operating_time_hours == 0 with null co2_mass_tons is exactly 0 tonnes,
+      verified against heat_content_mmbtu being null or zero. Off hours with
+      positive heat input are excluded and counted, never imputed.
+    allow_measurement_codes: ["Measured", "Measured and Substitute", "Substitute", "LME", "Calculated"]
+    substitution_sensitivity: true
+
+# -----------------------------------------------------------------------------
+# 5. Features (leakage-audited)
+# -----------------------------------------------------------------------------
+features:
+  forbidden_always:
+    - "co2_mass_tons"
+    - "target_tonnes_co2"
+    - "heat_content_mmbtu"
+    - "so2_mass_lbs"
+    - "nox_mass_lbs"
+    - "co2_mass_measurement_code"
+  operations:
+    - "gross_load_mw"
+    - "load_factor"
+    - "previous_load_mw"
+    - "load_change_mw"
+    - "load_change_prev_mw"
+    - "operating_time_hours"
+    - "hours_since_start"
+    - "is_startup_hour"
+    - "is_partial_hour"
+    - "rolling_load_mean_6h"
+    - "hour_sin"
+    - "hour_cos"
+    - "season_sin"
+    - "season_cos"
+    - "dow_sin"
+    - "dow_cos"
+  weather:
+    - "temperature_c"
+    - "dewpoint_c"
+    - "wind_speed_m_s"
+    - "relative_humidity_pct"
+    - "air_density_proxy"
+  static:
+    - "capacity_mw_prev_year"
+    - "min_stable_load_factor_prev_year"
+    - "heat_rate_at_max_load_prev_year"
+
+# -----------------------------------------------------------------------------
+# 6. Regimes, methods, grids, splits, inference, compute
+# -----------------------------------------------------------------------------
+regimes:
+  load: {breaks: [0.0, 0.4, 0.7, 1.01], labels: ["low_load", "mid_load", "high_load"]}
+  ramp: {breaks: [0.0, 1.0, 1e9], labels: ["normal_ramp", "large_ramp"]}
+  temperature: {breaks: [0.0, 0.05, 0.95, 1.01], labels: ["cold", "mild", "hot"]}
+  min_calibration_windows_per_cell: 30
+
+uncertainty_methods:
+  - {id: "gauss_iid", family: "hourly_then_aggregate"}
+  - {id: "gauss_ar1", family: "hourly_then_aggregate"}
+  - {id: "hourly_conformal_sum", family: "hourly_then_aggregate"}
+  - {id: "quantile_sum", family: "hourly_then_aggregate"}
+  - {id: "block_bootstrap", family: "hourly_then_aggregate"}
+  - {id: "cqr_window", family: "window_level"}
+  - {id: "window_conformal", family: "window_level"}
+  - {id: "window_conformal_mondrian", family: "window_level"}
+  - {id: "window_conformal_normalized", family: "window_level"}
+  - {id: "window_conformal_weighted", family: "window_level"}
+  - {id: "window_conformal_adaptive", family: "window_level"}
+  - {id: "rolling_window_conformal", family: "window_level"}
+  - {id: "window_conformal_regime_adaptive", family: "window_level"}   # proposed synthesis
+aggregation_levels: ["unit", "plant"]
+adaptive: {gamma: 0.02, feedback_lag_windows: [0, 90]}
+alpha_grid: [0.20, 0.10, 0.05, 0.01]
+window_hours_grid: [1, 6, 24, 168, 720]
+block_length_hours_grid: [6, 24, 72]
+
+splits:
+  temporal:
+    train_years: [2016, 2017, 2018, 2019]
+    calibration_years: [2020, 2021]
+    development_test_years: [2022]
+  rolling_origin: {min_train_years: 3, step_years: 1, calibration_years_per_fold: 1}
+  group_holdouts: ["unseen_unit", "unseen_plant", "unseen_state"]
+  seeds: [20260916, 20260917, 20260918, 20260919, 20260920]
+
+inference:
+  bootstrap: {n_resamples: 5000, block_unit: "plant_day", method: "BCa", ci_level: 0.90}
+  multiplicity: {method: "holm"}
+  paired: true
+
+claim_boundaries:
+  - "Retrospective conditional estimation given realised output and observed weather; not day-ahead forecasting."
+  - "Gross load is not net generation; CO2 is converted from reported US short tons."
+  - "EPA emissions units are not EIA generators; technology comes from an audited crosswalk."
+  - "No counterfactual schedule is evaluated: CEMS cannot reveal emissions of schedules never operated."
+  - "Cohort is a rule-selected sample of large, regularly operating US fossil units; not nationally representative."
+
+compute:
+  numba_threads: 12
+  random_seed: 20260916
+  workers: 8

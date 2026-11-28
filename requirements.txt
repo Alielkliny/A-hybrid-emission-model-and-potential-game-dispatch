@@ -1,0 +1,15 @@
+catboost==1.2.10
+duckdb==1.4.1
+lightgbm==4.6.0
+numba==0.63.1
+numpy==2.3.5
+pandas==2.3.3
+psutil==7.2.1
+pyarrow==21.0.0
+pymoo==0.6.1.6
+requests==2.32.5
+scipy==1.15.3
+scikit-learn==1.8.0
+torch==2.11.0
+xgboost==3.2.0
+PyYAML==6.0.3
